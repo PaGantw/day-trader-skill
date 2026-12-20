@@ -1,216 +1,113 @@
-# The Day Trader skill
+# Day Trader skill：Binance USDT 永續合約版
 
-11 Claude skills for day trading: scan thousands of charts, track breaking news, time every entry and exit, and replay every outcome before you risk a dollar.
+11 個 Claude skill，幫你做 1 小時／4 小時的合約單：選幣、判斷進場、定止損止盈、算倉位、
+風控把關、出手動下單單據、提醒、記錄與復盤。**只出單據，不下單**，不需要 API key。
 
-Free, MIT, no signup, no API key. The tools are plain Python that read free
-public data: Yahoo Finance charts, Nasdaq Trader's symbol lists, SEC EDGAR
-and the House Clerk.
+改寫自 [Jakeschincariol/day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill)（美股版，MIT）：
+保留它的骨架（每個 skill 一個資料夾、純標準庫 Python、共用 `trader/` 資料夾、離線固定資料測試），
+內容全部換成 Binance 合約。
 
-One scans thousands of charts for setups. Another tracks breaking news on
-every stock you watch. One watches a setup bar by bar and tells you the moment
-to get in, and another sets your stop and your target before you do. And the
-craziest one is the Time Machine: before you risk a dollar, it replays the
-rest of the session 10,000 times from the stock's own recent bars, plus every
-past day the same setup fired, and tells you the honest odds.
+## 安裝
 
-And no trade goes through until you say yes. Nothing in this pack can place
-an order on its own. Paper trading is the default.
-
-> **Looking for the original Trader skill?** Copy an investor's 13F, the
-> stock screener, tax lots and rebalancing live in
-> [github.com/Jakeschincariol/trader-skill](https://github.com/Jakeschincariol/trader-skill).
-> This repo is its day-trading sequel: the Trader skill v2.
-
-## Install
-
-Paste this into Claude:
-
-```
-https://github.com/Jakeschincariol/day-trader-skill
-
-install skill
-```
-
-Or as a plugin, in Claude Code:
-
-```
-/plugin marketplace add Jakeschincariol/day-trader-skill
-/plugin install day-trader-skill@day-trader-skill
-```
-
-Claude Code namespaces plugin skills, so installed as a plugin they show up as
-`/day-trader-skill:trader-scanner` and so on. Copy the folders instead if you want
-plain `/trader-scanner`:
+需要 Python 3.8 以上，不用 pip 安裝任何套件。
 
 ```bash
-git clone https://github.com/Jakeschincariol/day-trader-skill.git
-cp -r day-trader-skill/trader-* ~/.claude/skills/
+git clone https://github.com/PaGantw/day-trader-skill.git
+cp -r day-trader-skill/trader-* ~/.claude/skills/          # Windows：複製到 %USERPROFILE%\.claude\skills\
 ```
 
-Project-local instead of global: copy the same folders into your repo's
-`.claude/skills/`. No Claude Code at all? Paste any single `SKILL.md` at the
-top of a chat and it runs as a mode. You lose the Python tools, but the method
-works.
+或用 `dist/` 裡的 `.skill` 檔逐一安裝，或 `dist/day-trader-skill.zip` 整包解壓到 `~/.claude/skills/`。
+第一次使用，把 `trader-budget/config.example.json` 複製到你專案的 `trader/config.json`，改本金。
 
-The tools need Python 3.8 or newer. Nothing to pip install. The SEC tools
-(news filings, the analyst) ask you to identify yourself: put your name and
-email in `trader/config.json` (`"sec_user_agent": "Your Name you@example.com"`)
-or in the `SEC_USER_AGENT` environment variable.
+Windows 上指令裡的 `python3` 換成 `python`。
 
-## The eleven
+## 十一個 skill
 
-| command | job | what it does |
+| 指令 | 對應原專案 | 做什麼 |
 | --- | --- | --- |
-| `/trader-scanner` | Chart Scanner | Scans thousands of charts for setups: opening-range breakouts, flags, oversold bounces. |
-| `/trader-news` | News Monitor | Tracks breaking news on every stock you watch and flags what moves it. |
-| `/trader-entry` | Entry Timer | Watches a setup bar by bar and tells you the moment to get in. |
-| `/trader-exit` | Exit Planner | Sets your stop and your target before you enter, so you know when to get out. |
-| `/trader-timemachine` | Time Machine | Replays every possible outcome of a trade before you risk a dollar: 10,000 simulated sessions plus every past time the setup fired. |
-| `/trader-risk` | Risk Manager | Checks every trade against your limits and stops anything over them. |
-| `/trader-budget` | Budget Manager | Sizes every position to your budget and your max loss per trade. |
-| `/trader-broker` | Order Executor | Sends approved orders to your broker, paper trading by default, never without your yes. |
-| `/trader-alerts` | Price Alerts | Rings when a price, a stop or the opening bell hits. |
-| `/trader-analyst` | Earnings Analyst | Reads earnings reports and sums up what changed. |
-| `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures the minute they are filed. |
+| `/trader-scanner` | trader-scanner | 全市場流動性過濾，三種型態評分，列前 5 名與理由 |
+| `/trader-derivs` | trader-news | 資金費率、未平倉量、多空比；填五項檢查表 |
+| `/trader-entry` | trader-entry | 逐根 1h 收盤判斷 等待／觸發／作廢 |
+| `/trader-exit` | trader-exit | 進場前定止損、止盈、時間止損；止損只往盈利方向移 |
+| `/trader-timemachine` | trader-timemachine | 歷史重播＋10,000 次模擬，含手續費、滑點、資金費 |
+| `/trader-budget` | trader-budget | 以每筆約 4U 風險算數量、槓桿、保證金、強平距離 |
+| `/trader-risk` | trader-risk | 風控閘門，任何一項不過就 BLOCK |
+| `/trader-ticket` | trader-broker | 只印 Binance 手動下單單據，不下單 |
+| `/trader-alerts` | trader-alerts | 止損、止盈、時間止損與自訂價位提醒 |
+| `/trader-journal` | trader-analyst | 記錄成交與平倉、倉位表、復盤、本金低於 190U 鎖一週 |
+| `/trader-brief` | trader-pelosi | 每日簡報：能不能交易、大盤、持倉、候選、風控狀態 |
 
-## How to use it
-
-Everything lands in a `trader/` folder in your project, and each skill reads
-what the last one wrote:
+## 一筆單怎麼走
 
 ```
-scanner -> news -> entry -> exit -> timemachine -> budget -> risk -> broker   (one trade)
-alerts: stop, target, flat by the close                                       (while it is open)
-news / analyst / pelosi                                                        (on a schedule)
+scanner -> entry -> derivs -> exit -> timemachine -> budget -> risk -> ticket   （進場前）
+alerts：止損、止盈、時間止損                                               （持倉中）
+journal open / close / review；brief 每天一次                              （記錄與復盤）
 ```
 
-An example, the trade in the reel: Tesla, Monday October 19 2026, real data.
+用固定資料跑一次（2026-12-18 21:05 台灣時間，SOLUSDT 趨勢回踩，合成資料）：
 
-1. **`/trader-scanner`** at 10:15 AM ET: of the 231 charts in the reel's
-   scan, 42 had closed above their 15-minute opening range. TSLA is one: range 354.47 to 362.18,
-   the 10:10 candle closed at 364.18, 0.55 % over the top.
-2. **`/trader-news`**: the morning's TSLA headlines, in New York time
-   ("Tesla-SpaceX Merger Mania Strikes Wall Street Ahead of Earnings", 8:04,
-   tagged earnings and deal). Tesla reports this week: a day trade is out
-   before the close, so it is not exposed to the report.
-3. **`/trader-entry`** watched TSLA bar by bar. At 10:12 it said waiting (the
-   10:10 bar was still forming). At 10:15 it said triggered: the first
-   5-minute close above the range, 364.18.
-4. **`/trader-exit`** set the plan before the entry: stop at the range's
-   midpoint, 358.32, so 5.86 a share at risk; target one times that risk,
-   370.04; flat by 3:55 PM either way.
-5. **`/trader-timemachine`** replayed the rest of the day 10,000 times, each
-   5-minute candle drawn from TSLA's own candles at that time of day over the
-   previous 59 sessions (seed 19, so anyone can repeat it): target first
-   29.4 %, stop first 25.5 %, still open at the close 45.1 %. It also re-ran
-   the same rule on those 59 real sessions: it fired 33 times, 13 hit the
-   target, 15 the stop, 5 neither. Its verdict: close to a coin flip. That is
-   the point of looking before you risk a dollar.
-6. **`/trader-budget`** with a $5,000 account and a $50 max loss per trade:
-   50 / 5.86 = 8 shares ($2,913.44). If the stop fills at 358.32, the loss is
-   $46.88. It writes one bracket order: buy 8 TSLA, stop-loss 358.32,
-   take-profit 370.04.
-7. **`/trader-risk`** checks it against your limits: the max loss, the daily
-   loss limit, trades per day, reward to risk, the entry window, position
-   size and cash. PASS or BLOCK, with the reason.
-8. **`/trader-broker`** shows you the ticket in plain words. You type yes for
-   that exact order. Claude calls your brokerage connector (Alpaca's MCP
-   server, paper account by default), and Claude's own "Allow once / Deny"
-   card asks you one more time.
-9. **`/trader-alerts`** rings on the stop, the target and at 3:55 PM to
-   flatten whatever is still open.
+1. **scanner**：11 檔合約剔除 5 檔（成交額低、點差大、上市未滿 30 天、季度合約、非交易中），
+   前 3 名 XRPUSDT 區間突破 88 分、SOLUSDT 趨勢回踩 80 分、LINKUSDT 費率／OI 背離 62 分。
+2. **entry**：SOLUSDT 21:00 收盤 267.64，回踩 4h EMA20 後站上前高 266.58 → 觸發。
+3. **derivs**：5/5 ✓（趨勢一致、收盤觸發、費率 0.012%、OI 4h +1.0%、大戶多空比 1.60）。
+4. **exit**：進場 267.64、止損 264.27（結構，1.26%）、止盈 274.38（2R）、時間止損 12-19 09:00。
+5. **timemachine**：過去 60 天同規則觸發 54 次，勝率 50%、盈虧比 1.23、每筆 +0.09R，結論「接近打平」；
+   照這段歷史，接下來 10 筆碰到 190U 停一週線的機率 27.5%。
+6. **budget**：數量 1.06、3x 逐倉、保證金 94.57U，打到止損虧 3.97U（含成本）。
+7. **risk**：全部通過 → PASS。
+8. **ticket**：印出逐倉 3x、限價開多 267.64 × 1.06、止盈止損用標記價格觸發、22:00 前沒成交就撤單。
 
-## The tools
+## 風控硬規則（設定檔不能放寬）
 
-All standard-library Python. The data tools read public endpoints and are
-polite about it.
+- 同時只有一單；不加倉、不攤平；止損不往虧損方向移。
+- 每筆打到止損預計最多虧約 4U（含手續費與滑點，上限 4.4U）。
+- 本金低於 190U 停一週（journal 自動上鎖，risk 與 brief 都會擋）。
+- 五項檢查至少 4 個 ✓（？不計分）。盈虧比至少 1.5R，強平距離至少是止損的 2 倍。
+- 週末、清晨 5～7 點或成交額偏低時，現價離觸發價超過 0.25 ATR 就不追價。
 
-```bash
-python3 trader-scanner/scan.py universe                                # ~5,900 US stocks, Nasdaq Trader
-python3 trader-scanner/scan.py daily                                   # pre-market setups, whole universe
-python3 trader-scanner/scan.py orb --at 10:15                          # opening-range breakouts so far
-python3 trader-news/news.py --tickers TSLA --hours 12                  # headlines, 8-Ks, today's move
-python3 trader-entry/entry.py check TSLA --setup orb                   # waiting / triggered / expired
-python3 trader-entry/entry.py watch TSLA --every 30                    # bar by bar until it triggers
-python3 trader-exit/exit.py plan --stop or-mid --target 1R --write     # -> trader/plan.json
-python3 trader-timemachine/timemachine.py run --write                  # 10,000 replays + the history
-python3 trader-budget/size.py --write                                  # -> trader/orders.json
-python3 trader-risk/check.py                                           # PASS / BLOCK per order
-python3 trader-broker/ticket.py show                                   # the tickets, READY or not
-python3 trader-alerts/alerts.py add --from-plan                        # stop, target, flat by close
-python3 trader-alerts/alerts.py check                                  # rings what hit, once
-python3 trader-analyst/facts.py TSLA                                   # quarters, growth, EPS
-python3 trader-pelosi/ptr.py index --member pelosi                     # her PTRs this year
-```
+## 資料來源與限制
+
+只用 Binance USDT 永續的公開行情（`fapi.binance.com`），免 API key。每個數字都標時間（台灣）與端點；
+查不到、過期或互相矛盾就標「資料不足」，該項不計分。
+
+- **爆倉與 ETF 流向**：Binance 公開 REST 沒有，固定標「資料不足」。
+- **維持保證金率**：要簽名接口才拿得到，強平價用設定檔的保守值估算，單據上標「估算」。
+- **OI 歷史**：Binance 只保留約 30 天，費率／OI 背離只能重播這段。
+
+## 測試
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-The tests run offline, on fixtures cut from real data: TSLA's 5-minute bars
-for the 60 days to October 19 2026, the 10:15 AM opening-range scan, Yahoo's
-TSLA headlines that morning, the House Clerk's 2026 index, real PTR text and
-real XBRL facts. They reproduce every number in the example above.
+97 項測試（4 項需連網，預設跳過）在 Python 3.8 與 3.13 都通過。
 
-## Fine print
+**固定資料是合成的**：寫這套程式的雲端主機被 Binance 擋（受限地區），所以 `tests/fixtures/binance/`
+是 `tests/make_fixtures.py` 依 Binance 回傳格式產生的，價格與交易規則都是編的，只驗證程式邏輯。
 
-**Not financial advice.** This is software that reads public data and does
-arithmetic. It does not know your situation and it cannot see the future.
-Most people who day trade lose money. You can lose money. Decide for
-yourself, and talk to a licensed professional if you need advice.
+## 請在你的電腦上實測
 
-**No trade goes through until you say yes.** Only `/trader-broker` can lead to
-an order, and only after `/trader-risk` passes that exact order and you type
-yes for it in the chat. Set your brokerage tool to "Needs approval" in Claude
-(Customize, Connectors, tool permissions), never "Always allow", so Claude's
-own "Allow once / Deny" card is a second check. No options, margin, short
-selling or leverage unless you turn them on.
+1. 連網測試：`LIVE=1 python3 -m unittest discover -s tests -p test_live.py -v`
+   （Windows：`set LIVE=1` 再跑）。檢查 exchangeInfo、K 線只取已收盤、衍生品端點欄位。
+2. 跑一次真的掃描並存原始回應：`python3 trader-scanner/scan.py scan --record trader/live-fixtures`
+3. 用存下的資料重跑，結果要一樣：`python3 trader-scanner/scan.py scan --offline trader/live-fixtures --now "存檔時間"`
+4. 對照 Binance App：tickSize、stepSize、資金費率、標記價格是否和工具顯示一致。
 
-**Paper first.** `"paper": true` is the default in `config.example.json`, and
-Alpaca's MCP server defaults to its paper account. Keys live in environment
-variables, never in the chat.
-
-**The Time Machine is a simulation, not a prediction.** It is built from the
-stock's own last 60 days of 5-minute bars. The future can do things those 60
-days never did: an earnings report, a halt, a headline. Treat its odds as a
-reality check, never as a promise.
-
-**A stop is a plan, not a guarantee.** In a fast market or across a gap, a
-stop order can fill well past its price. The max loss shown is the loss at
-the stop price.
-
-**The data is free and unofficial.** Yahoo Finance's chart endpoint is not an
-official API: it can lag, change or rate-limit you. The scanner and the entry
-timer read 1-minute or 5-minute bars, not every tick. Check anything that
-matters against your broker before you act on it.
-
-**Day-trading rules.** FINRA removed the $25,000 pattern-day-trader minimum
-on June 4, 2026 (Regulatory Notice 26-10), and brokers may phase the change
-in until October 20, 2027, so yours may still apply the old rule. If it does,
-set `"pdt_guard": true` and `/trader-risk` counts your day trades.
-
-**Congress's trades are public, not inside information.** Members must disclose
-trades over $1,000 within 45 days (the STOCK Act). The Pelosi skill reads those
-public filings the minute they post.
-
-**Taxes.** Day-trading gains are short-term gains, and frequent trading makes
-wash sales likely. Nothing here is tax advice.
-
-## Files
+## 檔案
 
 ```
-trader-scanner/     SKILL.md, scan.py
-trader-news/        SKILL.md, news.py
-trader-entry/       SKILL.md, entry.py
-trader-exit/        SKILL.md, exit.py
-trader-timemachine/ SKILL.md, timemachine.py
-trader-risk/        SKILL.md, check.py
-trader-budget/      SKILL.md, size.py, config.example.json, targets.example.json
-trader-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
-trader-alerts/      SKILL.md, alerts.py, alerts.example.json
-trader-analyst/     SKILL.md, facts.py, metrics.example.json
-trader-pelosi/      SKILL.md, ptr.py
-tests/              unittest suite + offline fixtures
+trader-*/            11 個 skill，各含 SKILL.md、一支腳本、trader_lib.py（共用核心的副本）
+common/trader_lib.py 共用核心原始檔：資料抓取、離線資料、指標、三種型態規則
+tools/sync_lib.py    把 trader_lib.py 複製到每個 skill
+tools/build_skills.py 打包 dist/*.skill 與 dist/day-trader-skill.zip
+tests/               單元測試、固定資料、make_fixtures.py、test_live.py
 ```
 
-MIT. Made by [Jake Schincariol](https://opusjake.ai).
+## 注意
+
+**不是投資建議。** 這是讀公開行情並做算術的軟體，所有輸出都是條件式分析，不保證獲利。
+合約有槓桿，可能虧掉全部保證金；多數短線交易者是虧錢的。止損單在急跌或跳空時可能以更差的價格成交，
+單據上的最大虧損是以止損價計算。時光機是模擬不是預測。
+
+MIT 授權，原作者 Jake Schincariol；合約版改寫見本 repo 的提交紀錄。
