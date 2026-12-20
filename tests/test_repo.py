@@ -1,138 +1,96 @@
+import ast
+import filecmp
 import json
 import os
 import re
 import unittest
+import zipfile
 
-from _load import ROOT
+from _load import ROOT, T
 
-# v2, the day-trading pack: the eleven folders the reel's repo card shows
-SKILLS = ["trader-scanner", "trader-news", "trader-entry", "trader-exit", "trader-timemachine",
-          "trader-risk", "trader-budget", "trader-broker", "trader-alerts", "trader-analyst",
-          "trader-pelosi"]
-ABOUT = ("11 Claude skills for day trading: scan thousands of charts, track breaking news, time every "
-         "entry and exit, and replay every outcome before you risk a dollar.")
-# skills on the way to an order carry the safety block
-ORDER_PATH = ["trader-scanner", "trader-entry", "trader-exit", "trader-timemachine", "trader-budget",
-              "trader-pelosi", "trader-risk", "trader-broker", "trader-alerts"]
-V1_ONLY = ["trader-copycat", "trader-screener", "trader-tax", "trader-rebalance"]
-
-
-def frontmatter(path):
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
-    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
-    return (m.group(1) if m else ""), text
-
-
-def every_text_file():
-    for base, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
-        for f in files:
-            if f.endswith((".md", ".py", ".json", ".csv", ".txt", ".xml")) or f == "LICENSE":
-                yield os.path.join(base, f)
+SKILLS = sorted(d for d in os.listdir(ROOT) if d.startswith("trader-"))
+STDLIB = {"argparse", "bisect", "copy", "csv", "contextlib", "datetime", "decimal", "gzip", "hashlib", "io",
+          "json", "math", "os", "random", "re", "shutil", "subprocess", "sys", "tempfile", "time", "unicodedata",
+          "unittest", "urllib", "zipfile", "importlib", "ast", "filecmp", "trader_lib", "_load"}
 
 
 class Repo(unittest.TestCase):
-    def test_eleven_skill_folders_at_the_root(self):
-        found = sorted(d for d in os.listdir(ROOT)
-                       if os.path.isfile(os.path.join(ROOT, d, "SKILL.md")))
-        self.assertEqual(found, sorted(SKILLS))
+    def test_eleven_skills(self):
+        self.assertEqual(SKILLS, ["trader-alerts", "trader-brief", "trader-budget", "trader-derivs", "trader-entry",
+                                  "trader-exit", "trader-journal", "trader-risk", "trader-scanner", "trader-ticket",
+                                  "trader-timemachine"])
 
-    def test_root_matches_the_reel(self):
-        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git"))
-        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "tests"] + SKILLS))
-
-    def test_frontmatter_name_and_description(self):
+    def test_skill_md_frontmatter(self):
         for s in SKILLS:
-            fm, text = frontmatter(os.path.join(ROOT, s, "SKILL.md"))
-            self.assertIn("name: %s\n" % s, fm + "\n", s)
-            self.assertRegex(fm, r"description: ", s)
-            self.assertGreater(len(fm), 200, "%s description is too thin" % s)
-            self.assertGreater(len(text.splitlines()), 60, s)
+            with open(os.path.join(ROOT, s, "SKILL.md"), encoding="utf-8") as f:
+                txt = f.read()
+            m = re.match(r"^---\nname: (\S+)\ndescription: >-\n((?:  .+\n)+)", txt)
+            self.assertTrue(m, s)
+            self.assertEqual(m.group(1), s)
+            self.assertLess(len(m.group(2)), 1024, s)
+            self.assertIn("${CLAUDE_SKILL_DIR}", txt, s)
 
-    def test_order_path_skills_carry_the_safety_rule(self):
-        for s in ORDER_PATH:
-            _, text = frontmatter(os.path.join(ROOT, s, "SKILL.md"))
-            low = " ".join(text.lower().split())
-            self.assertIn("not financial advice", low, s)
-            self.assertIn("yes", low, s)
-
-    def test_plugin_manifest_points_at_the_root_skills(self):
-        with open(os.path.join(ROOT, ".claude-plugin", "plugin.json")) as fh:
-            plugin = json.load(fh)
-        self.assertEqual(plugin["name"], "day-trader-skill")
-        self.assertEqual(plugin["skills"], "./")
-        self.assertEqual(plugin["description"], ABOUT)
-        with open(os.path.join(ROOT, ".claude-plugin", "marketplace.json")) as fh:
-            market = json.load(fh)
-        self.assertEqual(market["name"], "day-trader-skill")
-        self.assertEqual(market["plugins"][0]["name"], "day-trader-skill")
-
-    def test_readme_carries_the_reel_copy(self):
-        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
-            readme = " ".join(fh.read().split())
-        self.assertTrue(readme.startswith("# The Day Trader skill"))
-        for line in (ABOUT,
-                     "https://github.com/Jakeschincariol/day-trader-skill install skill",
-                     "/plugin marketplace add Jakeschincariol/day-trader-skill",
-                     "/plugin install day-trader-skill@day-trader-skill",
-                     "## Fine print"):
-            self.assertIn(line, readme)
+    def test_lib_copies_identical(self):
+        src = os.path.join(ROOT, "common", "trader_lib.py")
         for s in SKILLS:
-            self.assertIn("/" + s, readme, s)
+            self.assertTrue(filecmp.cmp(src, os.path.join(ROOT, s, "trader_lib.py"), shallow=False),
+                            "%s/trader_lib.py is stale: run tools/sync_lib.py" % s)
 
-    def test_no_em_dashes_and_no_personal_email(self):
-        for path in every_text_file():
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
-            rel = os.path.relpath(path, ROOT)
-            if not rel.startswith(os.path.join("tests", "fixtures")):  # fixtures are real data, kept as published
-                self.assertNotIn("\u2014", text, rel)
-            self.assertNotIn("jakeschincariol" + "@" + "gmail.com", text, rel)  # built, so this file passes too
-
-    def test_no_v1_only_skill_is_left_behind(self):
-        for path in every_text_file():
-            rel = os.path.relpath(path, ROOT)
-            if rel.startswith("tests" + os.sep) or rel == "README.md":
-                continue  # the README points v1 users to the v1 commit
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
-            for old in V1_ONLY:
-                self.assertNotIn(old, text, rel)
-
-    def test_every_tool_runs_on_python_3_8(self):
-        # no 3.9+ only modules or syntax in the tools (the README promises 3.8)
-        for s in SKILLS:
-            folder = os.path.join(ROOT, s)
-            for f in os.listdir(folder):
-                if not f.endswith(".py"):
+    def test_python38_and_stdlib_only(self):
+        for base, dirs, names in os.walk(ROOT):
+            if any(p in base for p in (".git", "fixtures", "__pycache__")):
+                continue
+            for n in names:
+                if not n.endswith(".py"):
                     continue
-                with open(os.path.join(folder, f), encoding="utf-8") as fh:
-                    src = fh.read()
-                for bad in ("import zoneinfo", "from zoneinfo", ".removeprefix(", ".removesuffix(",
-                            "match ", "list[", "dict[", "tuple["):
-                    if bad == "match ":
-                        self.assertNotRegex(src, r"(?m)^\s+match \w+.*:$", "%s/%s" % (s, f))
-                    elif bad.endswith("["):
-                        self.assertNotRegex(src, r"(?<![\w.])%s" % re.escape(bad), "%s/%s" % (s, f))
-                    else:
-                        self.assertNotIn(bad, src, "%s/%s" % (s, f))
+                path = os.path.join(base, n)
+                with open(path, encoding="utf-8") as f:
+                    tree = ast.parse(f.read(), path, feature_version=(3, 8))
+                for node in ast.walk(tree):
+                    mods = []
+                    if isinstance(node, ast.Import):
+                        mods = [a.name for a in node.names]
+                    elif isinstance(node, ast.ImportFrom) and node.module:
+                        mods = [node.module]
+                    for mname in mods:
+                        self.assertIn(mname.split(".")[0], STDLIB, "%s imports %s" % (path, mname))
 
-    def test_day_trading_limits_ship_in_the_example_config(self):
-        with open(os.path.join(ROOT, "trader-budget", "config.example.json")) as fh:
-            cfg = json.load(fh)
-        for k in ("max_loss_per_trade_usd", "max_daily_loss_usd", "max_trades_per_day",
-                  "min_reward_risk", "require_stop", "no_entries_after", "flat_by"):
-            self.assertIn(k, cfg, k)
-        self.assertIs(cfg["require_stop"], True)
-        self.assertIs(cfg.get("allow_short", False), False)
-        self.assertIs(cfg.get("allow_margin", False), False)
+    def test_file_names(self):
+        ok = re.compile(r"^[\w .\-\u4e00-\u9fff]+$")
+        for base, dirs, names in os.walk(ROOT):
+            if ".git" in base or "__pycache__" in base:
+                continue
+            for n in names + dirs:
+                if n in (".git", ".claude-plugin", ".gitignore"):
+                    continue
+                self.assertRegex(n, ok, os.path.join(base, n))
 
-    def test_paper_trading_is_the_default(self):
-        with open(os.path.join(ROOT, "trader-budget", "config.example.json")) as fh:
-            cfg = json.load(fh)
-        self.assertIs(cfg["paper"], True)
-        self.assertIs(cfg.get("allow_options", False), False)
+    def test_config_example_matches_defaults(self):
+        with open(os.path.join(ROOT, "trader-budget", "config.example.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertEqual({k for k in cfg if not k.startswith("_")}, set(T.DEFAULTS))
+        self.assertEqual(cfg["risk_per_trade_usdt"], 4.0)
+        self.assertEqual(cfg["min_balance_usdt"], 190.0)
+
+    def test_dist_packages(self):
+        dist = os.path.join(ROOT, "dist")
+        if not os.path.isdir(dist):
+            self.skipTest("run tools/build_skills.py")
+        for s in SKILLS:
+            with zipfile.ZipFile(os.path.join(dist, s + ".skill")) as z:
+                names = z.namelist()
+            self.assertIn(s + "/SKILL.md", names)
+            self.assertIn(s + "/trader_lib.py", names)
+
+    def test_no_order_placement(self):
+        # nothing here may send an order or ask for keys
+        for s in SKILLS:
+            for n in os.listdir(os.path.join(ROOT, s)):
+                if n.endswith(".py"):
+                    with open(os.path.join(ROOT, s, n), encoding="utf-8") as f:
+                        src = f.read()
+                    for bad in ("/fapi/v1/order", "X-MBX-APIKEY", "signature=", "method=\"POST\""):
+                        self.assertNotIn(bad, src, "%s/%s" % (s, n))
 
 
 if __name__ == "__main__":

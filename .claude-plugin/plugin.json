@@ -1,22 +1,22 @@
 {
   "name": "day-trader-skill",
-  "description": "11 Claude skills for day trading: scan thousands of charts, track breaking news, time every entry and exit, and replay every outcome before you risk a dollar.",
-  "version": "2.0.0",
+  "description": "11 個 Binance USDT 永續合約 day trading skill：選幣、進場、止損止盈、倉位、風控、手動下單單據、提醒、復盤。只出單據，不下單。",
+  "version": "3.0.0-binance",
   "author": {
-    "name": "Jake Schincariol",
-    "url": "https://opusjake.ai"
+    "name": "PaGantw (Binance 版)，原作 Jake Schincariol",
+    "url": "https://github.com/PaGantw"
   },
-  "homepage": "https://github.com/Jakeschincariol/day-trader-skill",
-  "repository": "https://github.com/Jakeschincariol/day-trader-skill",
+  "homepage": "https://github.com/PaGantw/day-trader-skill",
+  "repository": "https://github.com/PaGantw/day-trader-skill",
   "license": "MIT",
   "keywords": [
     "claude-code",
     "claude-skills",
+    "binance",
+    "crypto",
+    "perpetual-futures",
     "day-trading",
-    "stock-market",
-    "backtesting",
-    "opening-range-breakout",
-    "paper-trading"
+    "risk-management"
   ],
   "skills": "./"
 }
