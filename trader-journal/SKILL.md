@@ -2,7 +2,8 @@
 name: trader-journal
 description: >-
   交易紀錄與復盤（Journal）。成交後記錄持倉（只接受通過風控的單，同時一單、數量不能大於單據），
-  平倉時算損益、R 倍數、手續費與資金費，更新本金；本金低於 190U 自動鎖一週。
+  平倉時算損益、R 倍數、手續費與資金費，更新本金；本金低於 190U 自動鎖一週，
+  並提示是否觸發連虧冷靜（2 筆 24 小時）或日／週熔斷（8U／10U）。
   review 統計勝率、盈虧比、最大連虧、各型態成績，並標出沒照計畫的交易。
   Use when the user says「成交了」「記錄」「平倉了」「復盤」「這週成績」「本金多少」
   "log my trade", "I got filled", "closed my trade", "review my trades".

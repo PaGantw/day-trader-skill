@@ -12,6 +12,7 @@ the endpoint it came from and a timestamp.
 import argparse
 import bisect
 import copy
+import csv
 import hashlib
 import json
 import math
@@ -25,7 +26,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 TZ = timezone(timedelta(hours=8))  # Taiwan, no daylight saving
 FAPI = "https://fapi.binance.com"
 H1 = 3600 * 1000
@@ -76,7 +77,33 @@ DEFAULTS = {
     "time_stop_bars": 12,
     "expiry_bars": {"pullback": 12, "breakout": 6, "divergence": 8},
     "max_data_age_bars": 1,
+    "cooldown_losses": 2,
+    "cooldown_hours": 24,
+    "daily_loss_usdt": 8.0,
+    "weekly_loss_usdt": 10.0,
+    "regime_universe": 20,
+    "regime_min_symbols": 5,
+    "regime_bull": 60,
+    "regime_bear": 40,
+    "regime_vol_high_pct": 90,
+    "regime_max_age_hours": 4,
+    "oos_pct": 30,
 }
+
+# Hard rules. config.json may make them stricter, never looser.
+# (key, "max" = value may not exceed the limit | "min" = value may not go below it, limit)
+HARD_RULES = (
+    ("risk_per_trade_usdt", "max", 4.0),
+    ("risk_tolerance_pct", "max", 10.0),
+    ("min_balance_usdt", "min", 190.0),
+    ("lock_days", "min", 7),
+    ("min_checks", "min", 4),
+    ("cooldown_losses", "max", 2),
+    ("cooldown_hours", "min", 24),
+    ("daily_loss_usdt", "max", 8.0),
+    ("weekly_loss_usdt", "max", 10.0),
+)
+HARD = {k: v for k, _, v in HARD_RULES}
 
 SETUPS = ("pullback", "breakout", "divergence")
 SETUP_ZH = {"pullback": "趨勢回踩", "breakout": "區間突破", "divergence": "費率/OI 背離"}
@@ -222,6 +249,21 @@ def load_config(path=None):
         else:
             cfg[k] = v
     return cfg
+
+
+def strict_config(cfg):
+    """Pull any setting looser than a hard rule back to the rule. Returns (cfg, notes)."""
+    c = dict(cfg)
+    notes = []
+    for k, side, lim in HARD_RULES:
+        v = c.get(k)
+        bad = not isinstance(v, (int, float)) or isinstance(v, bool) or (v > lim if side == "max" else v < lim)
+        if k == "cooldown_losses" and not bad and v < 1:
+            bad = True
+        if bad:
+            notes.append("設定 %s=%s 比硬規則寬，改用 %s" % (k, v, lim))
+            c[k] = lim
+    return c, notes
 
 
 def fingerprint(obj):
@@ -539,7 +581,10 @@ class Market:
 
     def trend(self, i):
         """('long'|'short'|None, details). Day close vs EMA50, 4h EMA20 vs EMA50."""
-        t = self.h1[i]["T"]
+        return self.trend_at(self.h1[i]["T"])
+
+    def trend_at(self, t):
+        """Same as trend(), at any time t (ms): uses the last closed 1d and 4h bars."""
         j, k = self._k(self.d1T, t), self._k(self.h4T, t)
         if j < 0 or k < 0 or self.d1_ema50[j] is None or self.h4_ema50[k] is None:
             return None, {"day": None, "h4": None, "why": "K 線不足以算 EMA50"}
@@ -822,3 +867,270 @@ def open_position():
     for pos in p.get("open", []):
         return pos
     return None
+
+
+# ---------------------------------------------------------------- universe
+
+def liquid_universe(client, cfg, now):
+    """Every USDT perpetual that passes the liquidity filter, biggest 24h quote volume first."""
+    info = client.get("/fapi/v1/exchangeInfo")
+    tick = {r["symbol"]: r for r in client.get("/fapi/v1/ticker/24hr")}
+    book = {r["symbol"]: r for r in client.get("/fapi/v1/ticker/bookTicker")}
+    keep, dropped = [], {}
+
+    def drop(sym, why):
+        dropped.setdefault(why, []).append(sym)
+
+    for s in info.get("symbols", []):
+        sym = s["symbol"]
+        if s.get("contractType") != "PERPETUAL":
+            drop(sym, "非永續合約")
+            continue
+        if s.get("quoteAsset") != "USDT":
+            drop(sym, "非 USDT 計價")
+            continue
+        if s.get("status") != "TRADING":
+            drop(sym, "非交易中")
+            continue
+        if sym in cfg["blocked"]:
+            drop(sym, "在 blocked 名單")
+            continue
+        days = (now - int(s.get("onboardDate") or now)) / float(D1)
+        if days < cfg["min_listing_days"]:
+            drop(sym, "上市未滿 %d 天" % cfg["min_listing_days"])
+            continue
+        t = tick.get(sym)
+        b = book.get(sym)
+        if not t or not b:
+            drop(sym, "行情" + NODATA)
+            continue
+        qv = float(t["quoteVolume"])
+        if qv < cfg["min_quote_volume_usdt"]:
+            drop(sym, "24h 成交額低於 %s" % money(cfg["min_quote_volume_usdt"]))
+            continue
+        bid, ask = float(b["bidPrice"]), float(b["askPrice"])
+        mid = (bid + ask) / 2
+        spread = (ask - bid) / mid * 100 if mid > 0 else 999
+        if spread > cfg["max_spread_pct"]:
+            drop(sym, "點差大於 %.2f%%" % cfg["max_spread_pct"])
+            continue
+        keep.append({"symbol": sym, "quote_volume": qv, "spread_pct": round(spread, 4),
+                     "listing_days": int(days), "last": float(t["lastPrice"]),
+                     "change_24h_pct": float(t.get("priceChangePercent", 0)),
+                     "rules": symbol_rules(s)})
+    keep.sort(key=lambda r: -r["quote_volume"])
+    return {"as_of": now, "as_of_local": fmt(now),
+            "source": client.source("exchangeInfo + ticker/24hr + ticker/bookTicker"),
+            "filters": {"min_quote_volume_usdt": cfg["min_quote_volume_usdt"], "max_spread_pct": cfg["max_spread_pct"],
+                        "min_listing_days": cfg["min_listing_days"]},
+            "total": len(info.get("symbols", [])), "kept": len(keep),
+            "dropped": {k: {"count": len(v), "examples": v[:5]} for k, v in dropped.items()},
+            "symbols": keep}
+
+
+# ---------------------------------------------------------------- journal and circuit breakers
+
+def journal_rows():
+    """Closed trades from trader/journal.csv, as dicts (oldest first as written)."""
+    p = tpath("journal.csv")
+    if not os.path.exists(p):
+        return []
+    with open(p, "r", encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def day_start(ms):
+    d = local_dt(ms)
+    return int(datetime(d.year, d.month, d.day, tzinfo=TZ).timestamp() * 1000)
+
+
+def week_start(ms):
+    """Monday 00:00, Taiwan time."""
+    return day_start(ms) - local_dt(ms).weekday() * D1
+
+
+def breakers(rows, now, cfg):
+    """Losing-streak cooldown and daily / weekly loss halts, from the closed-trade journal.
+
+    Returns {"active": [{"rule", "until", "msg"}], "today_pnl", "week_pnl", "streak", "notes"}.
+    A row that cannot be read blocks (fail closed): the halt is only as good as the record.
+    """
+    trades, bad = [], []
+    for n, r in enumerate(rows, 2):  # row 1 is the header
+        try:
+            t = parse_local(r.get("closed") or "")
+            pnl = float(r.get("pnl_usdt"))
+            if math.isnan(pnl):
+                raise ValueError
+        except (TypeError, ValueError):
+            bad.append(n)
+            continue
+        if t <= now:
+            trades.append((t, pnl))
+    trades.sort(key=lambda x: x[0])
+    active = []
+    if bad:
+        active.append({"rule": "journal", "until": None,
+                       "msg": "trader/journal.csv 第 %s 列讀不懂（平倉時間或損益），修好前不開新單" % "、".join(
+                           str(x) for x in bad[:5])})
+    streak = 0
+    for _, pnl in reversed(trades):
+        if pnl < 0:
+            streak += 1
+        else:
+            break
+    n_loss = int(cfg["cooldown_losses"])
+    if streak >= n_loss and trades:
+        until = trades[-1][0] + int(round(float(cfg["cooldown_hours"] * H1)))
+        if now < until:
+            active.append({"rule": "cooldown", "until": until,
+                           "msg": "連虧 %d 筆，冷靜到 %s（防止報復性交易）" % (streak, fmt(until))})
+    d0, w0 = day_start(now), week_start(now)
+    today = sum(p for t, p in trades if t >= d0)
+    week = sum(p for t, p in trades if t >= w0)
+    if today <= -cfg["daily_loss_usdt"]:
+        active.append({"rule": "daily", "until": d0 + D1,
+                       "msg": "今天已虧 %.2f U（上限 %.0f U），停到 %s" % (-today, cfg["daily_loss_usdt"], fmt(d0 + D1))})
+    if week <= -cfg["weekly_loss_usdt"]:
+        active.append({"rule": "weekly", "until": w0 + 7 * D1,
+                       "msg": "本週已虧 %.2f U（上限 %.0f U），停到下週一 %s" % (
+                           -week, cfg["weekly_loss_usdt"], fmt(w0 + 7 * D1))})
+    return {"active": active, "today_pnl": today, "week_pnl": week, "streak": streak, "bad_rows": bad}
+
+
+# ---------------------------------------------------------------- market regime
+
+REGIME_ZH = {"bull": "偏多", "neutral": "中性", "bear": "偏空", "nodata": NODATA}
+REGIME_WEIGHTS = (("btc", 0.4), ("breadth", 0.4), ("momentum", 0.2))
+
+
+def pct_rank(vals, x):
+    """Share of vals at or below x, 0..1."""
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return None
+    return sum(1 for v in vals if v <= x) / float(len(vals))
+
+
+def market_regime(client, now, cfg, universe=None):
+    """Whole-market posture from Binance data only: bull / neutral / bear, 0-100 (100 = most bullish).
+
+    Score = BTC trend 40% + breadth 40% + 7-day momentum 20% (missing parts: weight shared out).
+    Two flags never move the score but are reported: crowded funding and extreme BTC volatility.
+    Idea from tradermonty/claude-trading-skills crypto-regime-analyzer (MIT), rebuilt on Binance only.
+    """
+    comps, flags, notes = {}, [], []
+    # BTC trend: three votes
+    try:
+        d1 = fetch_bars(client, "BTCUSDT", "1d", 80, now)
+        h4 = fetch_bars(client, "BTCUSDT", "4h", 80, now)
+        e50 = ema([b["c"] for b in d1], 50)
+        c4 = [b["c"] for b in h4]
+        e20_4, e50_4 = ema(c4, 20), ema(c4, 50)
+        if len(d1) < 61 or e50_4[-1] is None:
+            raise DataError("%s：BTC K 線不足以算 EMA50" % NODATA)
+        votes = [d1[-1]["c"] > e50[-1], e50[-1] > e50[-11], e20_4[-1] > e50_4[-1]]
+        txt = ["日線收 %s 在 EMA50 %s %s" % (fmt_price(d1[-1]["c"]), fmt_price(e50[-1]),
+                                         "上方" if votes[0] else "下方"),
+               "日線 EMA50 十天%s" % ("上升" if votes[1] else "下降"),
+               "4h EMA20 %s EMA50" % (">" if votes[2] else "<")]
+        comps["btc"] = {"score": round(100.0 * sum(votes) / 3), "msg": "、".join(txt), "time": d1[-1]["T"],
+                        "time_local": fmt(d1[-1]["T"]), "source": client.source("/fapi/v1/klines BTCUSDT 1d/4h")}
+    except DataError as e:
+        notes.append(str(e))
+    # breadth and momentum over the most liquid perps
+    try:
+        uni = universe or liquid_universe(client, cfg, now)
+    except DataError as e:
+        uni = {"symbols": []}
+        notes.append(str(e))
+    top = [r["symbol"] for r in uni.get("symbols", [])[:int(cfg["regime_universe"])]]
+    above, up, used, missing, last_t = 0, 0, [], [], None
+    for sym in top:
+        try:
+            bars = fetch_bars(client, sym, "1d", 60, now)
+        except DataError:
+            missing.append(sym)
+            continue
+        e = ema([b["c"] for b in bars], 50)
+        if len(bars) < 51 or e[-1] is None:
+            missing.append(sym)
+            continue
+        used.append(sym)
+        above += bars[-1]["c"] > e[-1]
+        up += bars[-1]["c"] > bars[-8]["c"]
+        last_t = bars[-1]["T"]
+    if missing:
+        notes.append("%d 檔日線%s，不計入：%s" % (len(missing), NODATA, "、".join(missing[:5])))
+    if len(used) >= int(cfg["regime_min_symbols"]):
+        src = client.source("/fapi/v1/klines 1d（成交額前 %d 名）" % len(top))
+        comps["breadth"] = {"score": round(100.0 * above / len(used)), "time": last_t, "time_local": fmt(last_t),
+                            "msg": "%d 檔中 %d 檔日線收在 EMA50 上方" % (len(used), above), "source": src}
+        comps["momentum"] = {"score": round(100.0 * up / len(used)), "time": last_t, "time_local": fmt(last_t),
+                             "msg": "%d 檔中 %d 檔 7 天漲" % (len(used), up), "source": src}
+    else:
+        notes.append("可用的幣只有 %d 檔（要 %d 檔），寬度與動能%s" % (len(used), cfg["regime_min_symbols"], NODATA))
+    # funding crowding (flag only)
+    funding = None
+    try:
+        prem = {r["symbol"]: r for r in client.get("/fapi/v1/premiumIndex")}
+        rates = [float(prem[s]["lastFundingRate"]) for s in (used or top) if s in prem]
+        if rates:
+            funding = {"avg": sum(rates) / len(rates), "n": len(rates), "source": client.source("/fapi/v1/premiumIndex")}
+            if funding["avg"] >= cfg["funding_crowded"]:
+                flags.append({"code": "crowded_long", "msg": "平均資金費 %s，多方擁擠：做多容易被洗" % pct(funding["avg"], 4)})
+            elif funding["avg"] <= -cfg["funding_crowded"]:
+                flags.append({"code": "crowded_short", "msg": "平均資金費 %s，空方擁擠：做空容易被軋" % pct(funding["avg"], 4)})
+    except (DataError, KeyError, TypeError, ValueError) as e:
+        notes.append("資金費%s（%s）" % (NODATA, str(e)[:60]))
+    # BTC volatility percentile (flag only)
+    vol = None
+    try:
+        h1 = fetch_bars(client, "BTCUSDT", "1h", 30 * 24 + 20, now)
+        a = atr(h1, 14)
+        rel = [(a[i] / h1[i]["c"]) if a[i] else None for i in range(len(h1))]
+        rk = pct_rank(rel[-30 * 24:], rel[-1]) if rel and rel[-1] else None
+        if rk is not None:
+            vol = {"pct": round(rk * 100), "atr_pct": rel[-1], "time": h1[-1]["T"],
+                   "source": client.source("/fapi/v1/klines BTCUSDT 1h")}
+            if vol["pct"] >= cfg["regime_vol_high_pct"]:
+                flags.append({"code": "vol_high", "msg": "BTC 1h 波動在近 30 天第 %d 百分位，劇烈：止損容易被掃" % vol["pct"]})
+    except DataError as e:
+        notes.append(str(e))
+    have = [(k, w) for k, w in REGIME_WEIGHTS if k in comps]
+    wsum = sum(w for _, w in have)
+    if "btc" not in comps or wsum < 0.6:
+        score, zone = None, "nodata"
+    else:
+        score = round(sum(comps[k]["score"] * w for k, w in have) / wsum, 1)
+        zone = "bull" if score >= cfg["regime_bull"] else ("bear" if score <= cfg["regime_bear"] else "neutral")
+    for k, w in REGIME_WEIGHTS:
+        if k in comps:
+            comps[k]["weight"] = round(w / wsum, 3) if wsum else 0
+    return {"as_of": now, "as_of_local": fmt(now), "zone": zone, "zone_zh": REGIME_ZH[zone], "score": score,
+            "components": comps, "funding": funding, "volatility": vol, "flags": flags, "notes": notes,
+            "symbols": used}
+
+
+def regime_check(direction, reg, now, cfg):
+    """(ok, warn, msg) for one trade direction. Never blocks: the regime only warns."""
+    if not reg:
+        return True, True, "沒有大盤狀態（先跑 trader-regime）"
+    age = now - reg.get("as_of", 0)
+    if age > cfg["regime_max_age_hours"] * H1 or age < 0:
+        return True, True, "大盤狀態是 %s 的，超過 %d 小時，請重跑 trader-regime" % (
+            reg.get("as_of_local"), cfg["regime_max_age_hours"])
+    zone = reg.get("zone")
+    if zone == "nodata":
+        return True, True, "大盤狀態%s" % NODATA
+    warns = []
+    if (direction == "long" and zone == "bear") or (direction == "short" and zone == "bull"):
+        warns.append("逆大盤（%s %s 分）%s：只做最乾淨的型態" % (REGIME_ZH[zone], reg.get("score"), DIR_ZH.get(direction, "")))
+    for f in reg.get("flags", []):
+        if (f["code"] == "crowded_long" and direction == "long") or (f["code"] == "crowded_short" and direction == "short") \
+                or f["code"] == "vol_high":
+            warns.append(f["msg"])
+    if warns:
+        return True, True, "；".join(warns)
+    return True, False, "大盤%s（%s 分），%s%s" % (REGIME_ZH[zone], reg.get("score"), DIR_ZH.get(direction, ""),
+                                              "順勢" if zone in ("bull", "bear") else "不逆勢")

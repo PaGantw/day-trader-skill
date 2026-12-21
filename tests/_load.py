@@ -39,6 +39,7 @@ ticket = load("trader-ticket", "ticket")
 alerts = load("trader-alerts", "alerts")
 journal = load("trader-journal", "journal")
 brief = load("trader-brief", "brief")
+regime = load("trader-regime", "regime")
 
 
 class Base(unittest.TestCase):

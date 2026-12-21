@@ -10,23 +10,12 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_lib as T  # noqa: E402
 
-# Hard floors from the trading rules. config.json may make them stricter, never looser.
-HARD = {"risk_per_trade_usdt": 4.0, "risk_tolerance_pct": 10.0, "min_balance_usdt": 190.0,
-        "lock_days": 7, "min_checks": 4}
+# Hard rules live in trader_lib (HARD_RULES). config.json may make them stricter, never looser.
+HARD = T.HARD
 
 
 def effective(cfg):
-    notes = []
-    c = dict(cfg)
-    for k in ("risk_per_trade_usdt", "risk_tolerance_pct"):
-        if c[k] > HARD[k]:
-            notes.append("設定 %s=%s 比硬規則寬，改用 %s" % (k, c[k], HARD[k]))
-            c[k] = HARD[k]
-    for k in ("min_balance_usdt", "lock_days", "min_checks"):
-        if c[k] < HARD[k]:
-            notes.append("設定 %s=%s 比硬規則寬，改用 %s" % (k, c[k], HARD[k]))
-            c[k] = HARD[k]
-    return c, notes
+    return T.strict_config(cfg)
 
 
 def check_order(o, ctx, cfg, now):
@@ -57,6 +46,15 @@ def check_order(o, ctx, cfg, now):
             acct["balance"], cfg["min_balance_usdt"]))
     else:
         add("本金鎖", True, "本金 %.2f U（%s），高於 %.0f U" % (acct["balance"], acct["source"], cfg["min_balance_usdt"]))
+    # losing-streak cooldown, daily and weekly loss halts
+    br = ctx["breakers"]
+    if br["active"]:
+        for b in br["active"]:
+            add({"cooldown": "連虧冷靜", "daily": "單日熔斷", "weekly": "單週熔斷"}.get(b["rule"], "交易紀錄"), False, b["msg"])
+    else:
+        add("冷靜期與熔斷", True, "連虧 %d 筆（%d 筆冷靜）｜今天 %+.2f U（-%.0f U 停）｜本週 %+.2f U（-%.0f U 停）" % (
+            br["streak"], cfg["cooldown_losses"], br["today_pnl"], cfg["daily_loss_usdt"], br["week_pnl"],
+            cfg["weekly_loss_usdt"]))
     # one position, no adding, no averaging down
     pos = ctx["position"]
     if pos:
@@ -128,13 +126,17 @@ def check_order(o, ctx, cfg, now):
         else:
             add("不追價", True, "現價 %s 在觸發價附近%s" % (
                 T.fmt_price(px), "（%s，只掛限價）" % "、".join(sess["why"]) if sess["thin"] else ""))
+    # market regime: warns, never blocks
+    ok, warn, msg = T.regime_check(d, ctx.get("regime"), now, cfg)
+    add("大盤狀態", ok, msg, warn=warn)
     return res
 
 
-def context(client, cfg, orders, a):
+def context(client, cfg, orders, a, now):
     ctx = {"account": T.account(cfg), "position": T.open_position(),
            "derivs": T.load_json(T.tpath("derivs.json")), "signal": T.load_json(T.tpath("signal.json")),
-           "price": a.price, "quote_volume": None}
+           "price": a.price, "quote_volume": None, "breakers": T.breakers(T.journal_rows(), now, cfg),
+           "regime": T.load_json(T.tpath("state", "regime.json"))}
     sym = orders[0]["symbol"] if orders else None
     if sym and ctx["price"] is None:
         try:
@@ -162,7 +164,7 @@ def main(argv=None):
     if not orders:
         print("沒有單可以檢查（trader/orders.json 是空的，先跑 trader-budget）")
         return 1
-    ctx = context(client, cfg, orders, a)
+    ctx = context(client, cfg, orders, a, now)
     verdicts = []
     for o in orders:
         checks = check_order(o, ctx, cfg, now)

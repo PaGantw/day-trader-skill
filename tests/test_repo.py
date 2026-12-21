@@ -15,9 +15,9 @@ STDLIB = {"argparse", "bisect", "copy", "csv", "contextlib", "datetime", "decima
 
 
 class Repo(unittest.TestCase):
-    def test_eleven_skills(self):
+    def test_twelve_skills(self):
         self.assertEqual(SKILLS, ["trader-alerts", "trader-brief", "trader-budget", "trader-derivs", "trader-entry",
-                                  "trader-exit", "trader-journal", "trader-risk", "trader-scanner", "trader-ticket",
+                                  "trader-exit", "trader-journal", "trader-regime", "trader-risk", "trader-scanner", "trader-ticket",
                                   "trader-timemachine"])
 
     def test_skill_md_frontmatter(self):

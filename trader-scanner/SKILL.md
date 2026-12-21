@@ -23,7 +23,7 @@ python3 "${CLAUDE_SKILL_DIR}/scan.py" scan --symbols SOLUSDT,XRPUSDT
 python3 "${CLAUDE_SKILL_DIR}/scan.py" scan --record trader/live-fixtures   # 順便把原始回應存成固定資料
 ```
 
-共用參數（11 個 skill 都有）：`--offline DIR` 讀固定資料不連網、`--record DIR` 存原始回應、
+共用參數（每個 skill 都有）：`--offline DIR` 讀固定資料不連網、`--record DIR` 存原始回應、
 `--now "2026-12-18 21:05"`（台灣時間）固定時鐘、`--json`、`--no-write`、`--config FILE`。
 
 ## 讀寫的檔案
