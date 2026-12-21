@@ -1,7 +1,7 @@
 """Sync trader_lib.py into every skill, then pack dist/<skill>.skill and dist/day-trader-skill.zip.
 
 A .skill file is a zip of one skill folder (SKILL.md at <name>/SKILL.md), the format
-Claude's skill installer reads. The big zip holds all 11 folders plus README and LICENSE.
+Claude's skill installer reads. The big zip holds every trader-* folder plus README and LICENSE.
 """
 import os
 import subprocess

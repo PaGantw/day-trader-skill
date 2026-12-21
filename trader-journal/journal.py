@@ -167,6 +167,8 @@ def cmd_close(a, cfg, now):
     print("復盤：" + why)
     if locked:
         print("本金低於 %.0f U：停止交易一週，到 %s。" % (cfg["min_balance_usdt"], T.fmt(acct["locked_until"])))
+    for b in T.breakers(read_rows(), now, cfg)["active"]:
+        print("停止開新單：" + b["msg"])
     return 0
 
 
@@ -176,6 +178,11 @@ def cmd_status(a, cfg, now):
         acct["balance"], acct["source"], cfg["min_balance_usdt"], acct["balance"] - cfg["min_balance_usdt"]))
     if acct.get("locked_until") and now < acct["locked_until"]:
         print("停止交易中，到 %s" % T.fmt(acct["locked_until"]))
+    br = T.breakers(read_rows(), now, cfg)
+    for b in br["active"]:
+        print("停止開新單：" + b["msg"])
+    if not br["active"]:
+        print("冷靜期與熔斷：未觸發｜連虧 %d 筆｜今天 %+.2f U｜本週 %+.2f U" % (br["streak"], br["today_pnl"], br["week_pnl"]))
     pos = T.open_position()
     if pos:
         print("持倉：%s %s %s @ %s｜止損 %s｜止盈 %s｜時間止損 %s" % (
@@ -260,7 +267,7 @@ def main(argv=None):
     if not a.cmd:
         p.print_help()
         return 1
-    cfg = T.load_config(a.config)
+    cfg, _ = T.strict_config(T.load_config(a.config))
     now = T.now_ms(a.now)
     return {"init": cmd_init, "open": cmd_open, "close": cmd_close, "status": cmd_status,
             "review": cmd_review}[a.cmd](a, cfg, now)

@@ -15,58 +15,7 @@ STATE_ZH = {"trigger": "觸發", "armed": "就緒", "none": "等待", "invalid":
 
 
 def build_universe(client, cfg, now):
-    info = client.get("/fapi/v1/exchangeInfo")
-    tick = {r["symbol"]: r for r in client.get("/fapi/v1/ticker/24hr")}
-    book = {r["symbol"]: r for r in client.get("/fapi/v1/ticker/bookTicker")}
-    keep, dropped = [], {}
-
-    def drop(sym, why):
-        dropped.setdefault(why, []).append(sym)
-
-    for s in info.get("symbols", []):
-        sym = s["symbol"]
-        if s.get("contractType") != "PERPETUAL":
-            drop(sym, "非永續合約")
-            continue
-        if s.get("quoteAsset") != "USDT":
-            drop(sym, "非 USDT 計價")
-            continue
-        if s.get("status") != "TRADING":
-            drop(sym, "非交易中")
-            continue
-        if sym in cfg["blocked"]:
-            drop(sym, "在 blocked 名單")
-            continue
-        days = (now - int(s.get("onboardDate") or now)) / float(T.D1)
-        if days < cfg["min_listing_days"]:
-            drop(sym, "上市未滿 %d 天" % cfg["min_listing_days"])
-            continue
-        t = tick.get(sym)
-        b = book.get(sym)
-        if not t or not b:
-            drop(sym, "行情" + T.NODATA)
-            continue
-        qv = float(t["quoteVolume"])
-        if qv < cfg["min_quote_volume_usdt"]:
-            drop(sym, "24h 成交額低於 %s" % T.money(cfg["min_quote_volume_usdt"]))
-            continue
-        bid, ask = float(b["bidPrice"]), float(b["askPrice"])
-        mid = (bid + ask) / 2
-        spread = (ask - bid) / mid * 100 if mid > 0 else 999
-        if spread > cfg["max_spread_pct"]:
-            drop(sym, "點差大於 %.2f%%" % cfg["max_spread_pct"])
-            continue
-        keep.append({"symbol": sym, "quote_volume": qv, "spread_pct": round(spread, 4),
-                     "listing_days": int(days), "last": float(t["lastPrice"]),
-                     "change_24h_pct": float(t.get("priceChangePercent", 0)),
-                     "rules": T.symbol_rules(s)})
-    keep.sort(key=lambda r: -r["quote_volume"])
-    return {"as_of": now, "as_of_local": T.fmt(now), "source": client.source("exchangeInfo + ticker/24hr + ticker/bookTicker"),
-            "filters": {"min_quote_volume_usdt": cfg["min_quote_volume_usdt"], "max_spread_pct": cfg["max_spread_pct"],
-                        "min_listing_days": cfg["min_listing_days"]},
-            "total": len(info.get("symbols", [])), "kept": len(keep),
-            "dropped": {k: {"count": len(v), "examples": v[:5]} for k, v in dropped.items()},
-            "symbols": keep}
+    return T.liquid_universe(client, cfg, now)
 
 
 def score(sig, m, i, row, rank, n, funding, cfg):

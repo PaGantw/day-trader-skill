@@ -3,6 +3,7 @@
     python3 timemachine.py run                       # symbol/setup/direction from trader/plan.json
     python3 timemachine.py run --symbol SOLUSDT --setup pullback --days 60
     python3 timemachine.py run --paths 10000 --seed 7 --write
+    python3 timemachine.py run --oos 30              # last 30% of the window kept as out-of-sample check
 """
 
 import os
@@ -107,6 +108,43 @@ def stats(trades, cfg):
             "fees_r": sum(t["fees_r"] for t in trades) / n, "funding_r": sum(t["funding_r"] for t in trades) / n}
 
 
+def split_oos(trades, split_t):
+    """Trades opened before split_t are in-sample, the rest out-of-sample."""
+    return [t for t in trades if t["open"] < split_t], [t for t in trades if t["open"] >= split_t]
+
+
+def stability(ins, oos):
+    """Plain verdict comparing in-sample and out-of-sample expectancy (walk-forward idea, agiprolabs, MIT)."""
+    if not oos["n"] or oos["n"] < 5 or not ins["n"] or ins["n"] < 5:
+        return "unknown", "樣本內 %d 筆、樣本外 %d 筆，任一段少於 5 筆，無法判斷穩定度" % (ins["n"], oos["n"])
+    a, b = ins["expectancy_r"], oos["expectancy_r"]
+    if a > 0.05 and b < 0:
+        return "overfit", "樣本內 %+.2fR、樣本外 %+.2fR：樣本外轉負，可能過度擬合或行情已改變" % (a, b)
+    if abs(a - b) > 0.3:
+        return "unstable", "樣本內 %+.2fR、樣本外 %+.2fR：前後差 %.2fR，結果不穩定" % (a, b, abs(a - b))
+    return "stable", "樣本內 %+.2fR、樣本外 %+.2fR：前後一致" % (a, b)
+
+
+REGIME_TAG = {"with": "順大盤", "against": "逆大盤", "unclear": "大盤不明"}
+
+
+def tag_regimes(trades, btc):
+    """Label each trade by BTC's trend when it opened (daily close vs EMA50 and 4h EMA20/50 agree)."""
+    for t in trades:
+        d, _ = btc.trend_at(t["open"])
+        t["regime"] = "unclear" if d is None else ("with" if d == t["direction"] else "against")
+    return trades
+
+
+def by_regime(trades, cfg):
+    out = {}
+    for k in REGIME_TAG:
+        sub = [t for t in trades if t.get("regime") == k]
+        if sub:
+            out[k] = stats(sub, cfg)
+    return out
+
+
 def sample_note(n):
     if n < 10:
         return "樣本太少（%d 筆），不能下結論" % n
@@ -176,6 +214,7 @@ def main(argv=None):
     p.add_argument("--days", type=int, default=60, help="重播幾天的 1h K 線（最多約 400）")
     p.add_argument("--paths", type=int, default=10000)
     p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--oos", type=int, help="最後幾 %% 的期間留作樣本外驗證（預設 30，0 = 不分）")
     p.add_argument("--write", action="store_true", help="寫 trader/state/timemachine.json")
     T.add_common_args(p, write=False)
     a = p.parse_args(argv)
@@ -203,12 +242,34 @@ def main(argv=None):
     start = max(60, len(m.h1) - days * 24)
     trades = replay(m, setup, direction, cfg, start)
     st = stats(trades, cfg)
+    oos_pct = cfg["oos_pct"] if a.oos is None else a.oos
+    oos_pct = max(0, min(int(oos_pct), 50))
+    oos = None
+    if oos_pct and len(m.h1) - start > 10:
+        k = start + int((len(m.h1) - start) * (100 - oos_pct) / 100.0)
+        ins, outs = split_oos(trades, m.h1[k]["T"])
+        sti, sto = stats(ins, cfg), stats(outs, cfg)
+        code, note = stability(sti, sto)
+        oos = {"pct": oos_pct, "split_local": T.fmt(m.h1[k]["T"]), "in_sample": sti, "out_of_sample": sto,
+               "verdict": code, "note": note}
+    regimes, regime_note = None, None
+    if trades:
+        try:
+            if sym == "BTCUSDT":
+                btc = m
+            else:
+                btc, _ = T.build_market(client, "BTCUSDT", now, cfg, h1_limit=1, h4_limit=days * 6 + 60,
+                                        d1_limit=days + 60, derivs=False)
+            regimes = by_regime(tag_regimes(trades, btc), cfg)
+        except T.DataError as e:
+            regime_note = "BTC K 線%s，無法按大盤分組（%s）" % (T.NODATA, str(e)[:60])
     acct = T.account(cfg)
     res = {"symbol": sym, "setup": setup, "direction": direction, "as_of": now, "as_of_local": T.fmt(now),
            "from_local": T.fmt(m.h1[start]["T"]), "to_local": T.fmt(m.h1[-1]["T"]), "bars": len(m.h1) - start,
            "source": meta["source"], "costs": {"taker_fee": cfg["taker_fee"], "slippage": cfg["slippage"],
                                                 "funding": "Binance /fapi/v1/fundingRate 實際費率"},
-           "stats": st, "sample_note": sample_note(st["n"]), "trades": trades,
+           "stats": st, "sample_note": sample_note(st["n"]), "trades": trades, "oos": oos,
+           "by_regime": regimes, "regime_note": regime_note,
            "lock_risk": lock_risk(trades, cfg, acct["balance"]) if trades else None}
     if setup == "divergence":
         res["oi_note"] = "Binance 的 OI 歷史只保留約 30 天，背離型態最多只能重播這段"
@@ -239,6 +300,21 @@ def show(res, cfg):
             st["exits"].get("target", 0), st["exits"].get("stop", 0), st["exits"].get("time", 0),
             st["fees_r"], st["funding_r"]))
     print("  " + res["sample_note"])
+    oos = res.get("oos")
+    if oos and st["n"]:
+        print("  樣本外驗證（最後 %d%%，%s 之後）：%s" % (oos["pct"], oos["split_local"], oos["note"]))
+    rg = res.get("by_regime")
+    if rg:
+        parts = []
+        for k, name in REGIME_TAG.items():
+            g = rg.get(k)
+            if g:
+                parts.append("%s %d 筆 勝率 %s 每筆 %+.2fR" % (name, g["n"], T.pct(g["win_rate"], 0), g["expectancy_r"]))
+        print("  按大盤（進場時 BTC 日線＋4h 趨勢）：" + "｜".join(parts))
+        if any(g["n"] < 10 for g in rg.values()):
+            print("    分組後每組樣本更少，少於 10 筆的組別只能參考")
+    if res.get("regime_note"):
+        print("  注意：" + res["regime_note"])
     lr = res.get("lock_risk")
     if lr:
         print("  本金停一週線：離 %.0fU 還有 %.1f U，約連虧 %d 筆就會碰到；照這段歷史，接下來 %d 筆碰到的機率 %s" % (
@@ -268,7 +344,10 @@ def verdict(res):
         tone = "扣完成本後接近打平，等同擲硬幣"
     else:
         tone = "扣完成本後為負，這段歷史不支持這個規則"
-    return "%s（每筆 %+.2fR）%s。" % (tone, e, "；樣本少於 30 筆" if st["n"] < 30 else "")
+    tail = "；樣本少於 30 筆" if st["n"] < 30 else ""
+    if (res.get("oos") or {}).get("verdict") == "overfit":
+        tail += "；但樣本外轉負，不要只看整段結果"
+    return "%s（每筆 %+.2fR）%s。" % (tone, e, tail)
 
 
 if __name__ == "__main__":

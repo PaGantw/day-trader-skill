@@ -29,6 +29,27 @@ def market_line(client, sym, now, cfg):
         return "| %s | %s | | | | %s |" % (sym, T.NODATA, str(e)[:40])
 
 
+def regime(client, cfg, now):
+    """Fresh trader/state/regime.json if there is one, else work it out now (not saved)."""
+    reg = T.load_json(T.tpath("state", "regime.json"))
+    if reg and 0 <= now - reg.get("as_of", 0) <= cfg["regime_max_age_hours"] * T.H1:
+        return reg
+    return T.market_regime(client, now, cfg)
+
+
+def regime_lines(reg):
+    if reg["zone"] == "nodata":
+        out = ["- 大盤狀態：%s（%s）" % (T.NODATA, "；".join(reg["notes"][:2]) or "BTC 資料抓不到")]
+    else:
+        out = ["- 大盤狀態：**%s**（%s/100，%s）" % (reg["zone_zh"], reg["score"], reg["as_of_local"])]
+        for k, name in (("btc", "BTC 趨勢"), ("breadth", "寬度"), ("momentum", "動能")):
+            c = reg["components"].get(k)
+            out.append("  - %s %s：%s" % (name, c["score"] if c else "—", c["msg"] if c else T.NODATA))
+    for f in reg.get("flags", []):
+        out.append("- 注意：" + f["msg"])
+    return out
+
+
 def build(client, cfg, now):
     acct = T.account(cfg)
     pos = T.open_position()
@@ -36,6 +57,8 @@ def build(client, cfg, now):
     sess = T.session(now, cfg)
     locked = acct.get("locked_until") and now < acct["locked_until"]
     cushion = acct["balance"] - cfg["min_balance_usdt"]
+    br = T.breakers(T.journal_rows(), now, cfg)
+    reg = regime(client, cfg, now)
     out = ["# 每日簡報 %s（台灣）" % T.fmt(now), ""]
 
     # the point first
@@ -43,6 +66,8 @@ def build(client, cfg, now):
         head = "今天不能交易：本金曾低於 %.0f U，停到 %s。" % (cfg["min_balance_usdt"], T.fmt(acct["locked_until"]))
     elif acct["balance"] < cfg["min_balance_usdt"]:
         head = "今天不能交易：本金 %.2f U 低於 %.0f U，要停一週。" % (acct["balance"], cfg["min_balance_usdt"])
+    elif br["active"]:
+        head = "今天不能開新單：%s。" % "；".join(b["msg"] for b in br["active"])
     elif pos:
         head = "已有持倉 %s %s，今天只管理這一單，不開新單。" % (pos["symbol"], T.DIR_ZH[pos["direction"]])
     else:
@@ -53,6 +78,8 @@ def build(client, cfg, now):
                 h["symbol"], h["setup_zh"], T.DIR_ZH.get(h["direction"], ""), h["score"])
         else:
             head = "可以交易，但目前沒有已觸發的型態：先跑 trader-scanner，等收盤觸發。"
+        if reg["zone"] in ("bull", "bear"):
+            head += "大盤%s，%s要更挑。" % (reg["zone_zh"], "做空" if reg["zone"] == "bull" else "做多")
     out += ["**重點：%s**" % head, ""]
     if sess["thin"]:
         out += ["- 注意：%s，不追價，只用觸發價掛限價單。" % "、".join(sess["why"]), ""]
@@ -60,7 +87,8 @@ def build(client, cfg, now):
     out += ["## 大盤", "", "| 幣種 | 價格 | 趨勢 | 24h | 資金費率 | 資料時間 |", "| --- | --- | --- | --- | --- | --- |"]
     for s in MAJORS:
         out.append(market_line(client, s, now, cfg))
-    out += ["", "來源：Binance /fapi/v1/klines、ticker/24hr、premiumIndex", ""]
+    out += [""] + regime_lines(reg)
+    out += ["", "來源：Binance /fapi/v1/klines、ticker/24hr、bookTicker、premiumIndex、exchangeInfo", ""]
 
     out += ["## 持倉", ""]
     if pos:
@@ -99,8 +127,11 @@ def build(client, cfg, now):
             "- 本金 %.2f U（%s）；離停一週線 %.0f U 還有 %.2f U，約 %d 筆 %.0f U 的虧損" % (
                 acct["balance"], acct["source"], cfg["min_balance_usdt"], cushion,
                 max(0, int(cushion // cfg["risk_per_trade_usdt"]) + (1 if cushion > 0 else 0)), cfg["risk_per_trade_usdt"]),
-            "- 規則：同時一單｜每筆約 %.0f U｜五項至少 %d 項 ✓｜週末或流動性薄不追價" % (
-                cfg["risk_per_trade_usdt"], cfg["min_checks"])]
+            "- 冷靜期與熔斷：連虧 %d 筆｜今天 %+.2f U（-%.0f U 停）｜本週 %+.2f U（-%.0f U 停）%s" % (
+                br["streak"], br["today_pnl"], cfg["daily_loss_usdt"], br["week_pnl"], cfg["weekly_loss_usdt"],
+                "" if not br["active"] else "｜**觸發中**"),
+            "- 規則：同時一單｜每筆約 %.0f U｜五項至少 %d 項 ✓｜連虧 %d 筆冷靜 %d 小時｜週末或流動性薄不追價" % (
+                cfg["risk_per_trade_usdt"], cfg["min_checks"], cfg["cooldown_losses"], cfg["cooldown_hours"])]
     jr = T.tpath("journal.csv")
     if os.path.exists(jr):
         import csv
@@ -118,7 +149,7 @@ def main(argv=None):
     p.add_argument("--write", action="store_true", help="存到 trader/briefs/日期.md")
     T.add_common_args(p, write=False)
     a = p.parse_args(argv)
-    cfg = T.load_config(a.config)
+    cfg, _ = T.strict_config(T.load_config(a.config))
     client = T.client_from(a)
     now = T.now_ms(a.now)
     md = build(client, cfg, now)

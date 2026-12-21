@@ -45,6 +45,13 @@ class Live(unittest.TestCase):
         for s in T.SETUPS:
             self.assertIn(m.at(i, s)["state"], ("trigger", "armed", "none", "invalid", "nodata"))
 
+    def test_market_regime(self):
+        cfg = T.load_config("/nonexistent.json")
+        reg = T.market_regime(self.c, self.now, cfg)
+        self.assertIn(reg["zone"], ("bull", "neutral", "bear"), reg["notes"])
+        self.assertGreaterEqual(len(reg["symbols"]), cfg["regime_min_symbols"])
+        self.assertIsNotNone(reg["funding"])
+
 
 if __name__ == "__main__":
     unittest.main()

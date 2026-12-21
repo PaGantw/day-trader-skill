@@ -1,5 +1,5 @@
 {
-  "_說明": "複製到你專案的 trader/config.json 再改。trader-risk 不接受比硬規則寬的設定（每筆 4U、容差 10%、190U、7 天、4 項）。",
+  "_說明": "複製到你專案的 trader/config.json 再改。trader-risk 不接受比硬規則寬的設定（每筆 4U、容差 10%、190U、7 天、4 項、連虧 2 筆冷靜 24 小時、單日 8U、單週 10U）。",
   "account_usdt": 200.0,
   "risk_per_trade_usdt": 4.0,
   "risk_tolerance_pct": 10.0,
@@ -54,5 +54,16 @@
     "breakout": 6,
     "divergence": 8
   },
-  "max_data_age_bars": 1
+  "max_data_age_bars": 1,
+  "cooldown_losses": 2,
+  "cooldown_hours": 24,
+  "daily_loss_usdt": 8.0,
+  "weekly_loss_usdt": 10.0,
+  "regime_universe": 20,
+  "regime_min_symbols": 5,
+  "regime_bull": 60,
+  "regime_bear": 40,
+  "regime_vol_high_pct": 90,
+  "regime_max_age_hours": 4,
+  "oos_pct": 30
 }
